@@ -27,12 +27,48 @@ daq_device_CAENcalibration::daq_device_CAENcalibration(const int eventtype
 
   _serial = 0;
   _last_status = 0;
-  _cached_serial = 0;
-  _from_cache = 0;
+  _tables_serial = 0;
+  _tables_nchips = 0;
+
+  // reading the tables takes seconds; we do it here once, so the runs
+  // start quickly. If it fails, the first begin-run tries again.
+  int handle;
+  int own_handle;
+  if ( get_handle(handle, own_handle) ) return;
+
+  CAEN_DGTZ_BoardInfo_t BoardInfo;
+  _last_status = CAEN_DGTZ_GetInfo(handle, &BoardInfo);
+  if ( _last_status )
+    {
+      cout << __FILE__ << " " << __LINE__ << " Error " << _last_status << " in CAEN_DGTZ_GetInfo" << endl;
+    }
+  else
+    {
+      _serial = BoardInfo.SerialNumber;
+      read_tables(handle, BoardInfo.SerialNumber, chips_of(BoardInfo));
+    }
+  if ( own_handle) CAEN_DGTZ_CloseDigitizer(handle);
 }
 
-// we open our own handle each time and close it again, so we always
-// describe the unit that is connected right now
+// if a readout device has this digitizer open, we use its handle and
+// must not close it. Only when we are alone we open our own, and close it
+// again after use, so we always describe the unit that is connected right now
+
+int daq_device_CAENcalibration::get_handle(int &handle, int &own_handle)
+{
+  own_handle = 0;
+  if ( caen_find_handle(_connection, _linknumber, _nodenumber, handle) ) return 0;
+
+  _last_status = open_digitizer(handle);
+  if ( _last_status )
+    {
+      cout << __FILE__ << " " << __LINE__ << " Error " << _last_status
+	   << " opening the digitizer at link " << _linknumber << " node " << _nodenumber << endl;
+      return 1;
+    }
+  own_handle = 1;
+  return 0;
+}
 
 int daq_device_CAENcalibration::open_digitizer(int &handle) const
 {
@@ -43,11 +79,31 @@ int daq_device_CAENcalibration::open_digitizer(int &handle) const
   return CAEN_DGTZ_OpenDigitizer( ct, _linknumber , _nodenumber, 0 ,&handle);
 }
 
+// as in CAEN's wavedump: the VME V1742 has 4 groups (DRS4 chips), the
+// desktop and NIM units (DT5742, N6742) have 2
+
+int daq_device_CAENcalibration::chips_of(const CAEN_DGTZ_BoardInfo_t &BoardInfo)
+{
+  if ( BoardInfo.FormFactor == CAEN_DGTZ_VME64_FORM_FACTOR
+       || BoardInfo.FormFactor == CAEN_DGTZ_VME64X_FORM_FACTOR ) return 4;
+  return 2;
+}
+
+// the length of the tables part of the packet, in words
+
+int daq_device_CAENcalibration::tables_length(const int nchips)
+{
+  return CAENCALIB_NSPEEDS * ( 2 + nchips * (CAENCALIB_NCHANNELS + 1) * CAENCALIB_NCELLS );
+}
+
+// once we have the tables, we know the real size; before that (if the
+// read in the constructor failed) we must allow for the largest unit
+
 int daq_device_CAENcalibration::max_length(const int etype) const
 {
   if (etype != m_eventType) return 0;
-  return SEVTHEADERLENGTH + CAENCALIB_HEADERLENGTH
-    + CAENCALIB_NSPEEDS * ( 2 + CAENCALIB_NCHIPS * (CAENCALIB_NCHANNELS + 1) * CAENCALIB_NCELLS )
+  int nchips = ( _tables_serial ) ? _tables_nchips : CAENCALIB_NCHIPS;
+  return SEVTHEADERLENGTH + CAENCALIB_HEADERLENGTH + tables_length(nchips)
     + 2;  // padding
 }
 
@@ -68,21 +124,9 @@ int daq_device_CAENcalibration::put_data(const int etype, int * adr, const int l
       return 0;
     }
 
-  // if a readout device has this digitizer open, we use its handle and
-  // must not close it. Only when we are alone we open our own.
   int handle;
-  int own_handle = 0;
-  if ( ! caen_find_handle(_connection, _linknumber, _nodenumber, handle) )
-    {
-      _last_status = open_digitizer(handle);
-      if ( _last_status )
-	{
-	  cout << __FILE__ << " " << __LINE__ << " Error " << _last_status
-	       << " opening the digitizer at link " << _linknumber << " node " << _nodenumber << endl;
-	  return 0;
-	}
-      own_handle = 1;
-    }
+  int own_handle;
+  if ( get_handle(handle, own_handle) ) return 0;
 
   CAEN_DGTZ_BoardInfo_t BoardInfo;
   _last_status = CAEN_DGTZ_GetInfo(handle, &BoardInfo);
@@ -110,7 +154,7 @@ int daq_device_CAENcalibration::put_data(const int etype, int * adr, const int l
   d[2] = _readout_subid;
   d[3] = BoardInfo.Model;
   d[4] = CAENCALIB_NSPEEDS;
-  d[5] = CAENCALIB_NCHIPS;
+  // d[5], the number of chips, is filled in below, once we have the tables
   d[6] = CAENCALIB_NCHANNELS;
   d[7] = CAENCALIB_NCELLS;
   strncpy ( (char *) &d[8],  BoardInfo.ModelName, 12);
@@ -118,66 +162,26 @@ int daq_device_CAENcalibration::put_data(const int etype, int * adr, const int l
   strncpy ( (char *) &d[16], BoardInfo.AMC_FirmwareRel, 40);
   d += CAENCALIB_HEADERLENGTH;
 
-  // the header above is always fresh; the tables come from the cache if
-  // this is still the unit we read them from
-  if ( ! _cached_tables.empty() && _cached_serial == BoardInfo.SerialNumber )
+  // the header above is always fresh; the tables were normally read in
+  // the constructor. We read them again only if that failed, or if a
+  // different unit is connected now.
+  if ( _tables_serial == 0 || _tables_serial != BoardInfo.SerialNumber )
     {
-      memcpy ( d, _cached_tables.data(), _cached_tables.size() * sizeof(int));
-      d += _cached_tables.size();
-      _from_cache = 1;
+      // a different unit may be larger than what max_length told rcdaq
+      int nchips = chips_of(BoardInfo);
+      if ( length < SEVTHEADERLENGTH + CAENCALIB_HEADERLENGTH + tables_length(nchips) + 2 )
+	{
+	  cout << __FILE__ << " " << __LINE__ << " buffer too small for the calibration packet " << m_subeventid
+	       << " of the newly connected unit " << BoardInfo.SerialNumber << endl;
+	  if ( own_handle) CAEN_DGTZ_CloseDigitizer(handle);
+	  return 0;
+	}
+      read_tables(handle, BoardInfo.SerialNumber, nchips);
     }
-  else
-    {
-      int *tables_start = d;
-      int all_ok = 1;
 
-      static CAEN_DGTZ_DRS4Correction_t CTable[CAENCALIB_NCHIPS];  // ~80KB, keep it off the stack
-
-      const CAEN_DGTZ_DRS4Frequency_t speeds[CAENCALIB_NSPEEDS] = { CAEN_DGTZ_DRS4_5GHz, CAEN_DGTZ_DRS4_2_5GHz, CAEN_DGTZ_DRS4_1GHz };
-
-      for ( int s = 0; s < CAENCALIB_NSPEEDS; s++)
-	{
-	  memset ( CTable, 0, sizeof(CTable));
-	  int status = CAEN_DGTZ_GetCorrectionTables(handle, speeds[s], CTable);
-	  if ( status )
-	    {
-	      cout << __FILE__ << " " << __LINE__ << " Error " << status
-		   << " reading the correction tables for speed " << s << endl;
-	      _last_status = status;
-	      all_ok = 0;
-	    }
-
-	  *d++ = s;
-	  *d++ = status;
-
-	  for ( int chip = 0; chip < CAENCALIB_NCHIPS; chip++)
-	    {
-	      for ( int c = 0; c < CAENCALIB_NCHANNELS; c++)
-		{
-		  for ( int t = 0; t < CAENCALIB_NCELLS; t++)
-		    {
-		      uint32_t cell    = (uint16_t) CTable[chip].cell[c][t];
-		      uint32_t nsample = (uint16_t) CTable[chip].nsample[c][t];  // sign-extended to 16 bits
-		      *d++ = (nsample << 16) | cell;
-		    }
-		}
-	      memcpy ( d, CTable[chip].time, CAENCALIB_NCELLS * sizeof(float));
-	      d += CAENCALIB_NCELLS;
-	    }
-	}
-
-      // only a complete, good read goes into the cache
-      if ( all_ok )
-	{
-	  _cached_tables.assign ( tables_start, d);
-	  _cached_serial = BoardInfo.SerialNumber;
-	}
-      else
-	{
-	  _cached_tables.clear();
-	}
-      _from_cache = 0;
-    }
+  (&sevt->data)[5] = _tables_nchips;
+  memcpy ( d, _tables.data(), _tables.size() * sizeof(int));
+  d += _tables.size();
 
   if ( own_handle) CAEN_DGTZ_CloseDigitizer(handle);
 
@@ -190,6 +194,59 @@ int daq_device_CAENcalibration::put_data(const int etype, int * adr, const int l
 }
 
 
+// reads the correction tables of all speeds into _tables, in the packet
+// layout. Only a complete, good read counts as valid for this serial number;
+// after a failed read the tables (zero, with the error status) still go into
+// this one packet, and the next begin-run reads again.
+
+int daq_device_CAENcalibration::read_tables(const int handle, const uint32_t serial, const int nchips)
+{
+  _tables.resize( tables_length(nchips));
+  _tables_nchips = nchips;
+  int *d = _tables.data();
+  int all_ok = 1;
+
+  // CAEN fills as many as the unit has; sized for the largest one
+  static CAEN_DGTZ_DRS4Correction_t CTable[CAENCALIB_NCHIPS];  // ~80KB, keep it off the stack
+
+  const CAEN_DGTZ_DRS4Frequency_t speeds[CAENCALIB_NSPEEDS] = { CAEN_DGTZ_DRS4_5GHz, CAEN_DGTZ_DRS4_2_5GHz, CAEN_DGTZ_DRS4_1GHz };
+
+  for ( int s = 0; s < CAENCALIB_NSPEEDS; s++)
+    {
+      memset ( CTable, 0, sizeof(CTable));
+      int status = CAEN_DGTZ_GetCorrectionTables(handle, speeds[s], CTable);
+      if ( status )
+	{
+	  cout << __FILE__ << " " << __LINE__ << " Error " << status
+	       << " reading the correction tables for speed " << s << endl;
+	  _last_status = status;
+	  all_ok = 0;
+	}
+
+      *d++ = s;
+      *d++ = status;
+
+      for ( int chip = 0; chip < nchips; chip++)
+	{
+	  for ( int c = 0; c < CAENCALIB_NCHANNELS; c++)
+	    {
+	      for ( int t = 0; t < CAENCALIB_NCELLS; t++)
+		{
+		  uint32_t cell    = (uint16_t) CTable[chip].cell[c][t];
+		  uint32_t nsample = (uint16_t) CTable[chip].nsample[c][t];  // sign-extended to 16 bits
+		  *d++ = (nsample << 16) | cell;
+		}
+	    }
+	  memcpy ( d, CTable[chip].time, CAENCALIB_NCELLS * sizeof(float));
+	  d += CAENCALIB_NCELLS;
+	}
+    }
+
+  _tables_serial = all_ok ? serial : 0;
+  return ! all_ok;
+}
+
+
 void daq_device_CAENcalibration::identify(std::ostream& os) const
 {
   os << "CAEN Calibration capture Event Type: " << m_eventType
@@ -199,7 +256,7 @@ void daq_device_CAENcalibration::identify(std::ostream& os) const
   else if ( _connection == 2 ) os << " (A4818)";
   if ( _readout_subid ) os << " for packet " << _readout_subid;
   if ( _serial ) os << " Serial Number " << _serial;
-  if ( _from_cache ) os << " (calibration from cache)";
+  if ( _tables_serial ) os << " (tables stored)";
   if ( _last_status ) os << " ** last capture failed, error " << _last_status << " **";
   os << endl;
 }

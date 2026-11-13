@@ -13,7 +13,7 @@
 //    2  subevent id of the readout packet this belongs to (0 if not given)
 //    3  model number
 //    4  number of speeds (3)
-//    5  number of chips  (4)
+//    5  number of chips  (4 for the VME V1742, 2 for the desktop/NIM units)
 //    6  number of channels per chip (9, 8 + the trigger channel)
 //    7  number of cells  (1024)
 //    8 -10  model name, 12 chars
@@ -34,7 +34,7 @@
 
 #define CAENCALIB_HEADERLENGTH 26
 #define CAENCALIB_NSPEEDS 3
-#define CAENCALIB_NCHIPS 4
+#define CAENCALIB_NCHIPS 4   // the most there is
 #define CAENCALIB_NCHANNELS 9
 #define CAENCALIB_NCELLS 1024
 
@@ -66,6 +66,10 @@ public:
  protected:
 
   int open_digitizer(int &handle) const;
+  int get_handle(int &handle, int &own_handle);
+  int read_tables(const int handle, const uint32_t serial, const int nchips);
+  static int chips_of(const CAEN_DGTZ_BoardInfo_t &BoardInfo);
+  static int tables_length(const int nchips);
 
   int _linknumber;
   int _nodenumber;
@@ -75,11 +79,12 @@ public:
   uint32_t _serial;    // from the last capture, for identify
   int _last_status;
 
-  // reading the tables takes seconds, so we keep them after the first good
-  // read, and re-use them as long as the same unit (serial number) is connected
-  std::vector<int> _cached_tables;
-  uint32_t _cached_serial;
-  int _from_cache;     // the last packet used the cached tables, for identify
+  // reading the tables takes seconds, so we read them once in the
+  // constructor and re-use them as long as the same unit (serial number) is
+  // connected
+  std::vector<int> _tables;
+  uint32_t _tables_serial;  // the unit the tables are valid for, 0 = none
+  int _tables_nchips;       // the number of chips in _tables
 
 };
 

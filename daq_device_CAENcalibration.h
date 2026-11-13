@@ -29,6 +29,7 @@
 
 #include <daq_device.h>
 #include <stdio.h>
+#include <vector>
 #include <CAENDigitizerType.h>
 
 #define CAENCALIB_HEADERLENGTH 26
@@ -73,6 +74,12 @@ public:
 
   uint32_t _serial;    // from the last capture, for identify
   int _last_status;
+
+  // reading the tables takes seconds, so we keep them after the first good
+  // read, and re-use them as long as the same unit (serial number) is connected
+  std::vector<int> _cached_tables;
+  uint32_t _cached_serial;
+  int _from_cache;     // the last packet used the cached tables, for identify
 
 };
 

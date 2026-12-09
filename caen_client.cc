@@ -515,7 +515,7 @@ int show_status( caen_manager *cm)
   cout << "TriggerPolarity (F - falling edge / R - rising edge) :"<< endl;
 
   cout << "  ";
-  for ( i = 0; i < 32; i++)
+  for ( i = 0; i < cm->GetNrChannels(); i++)
     {
       if ( cm->GetTriggerPolarity(i))   cout << "F  ";
       else cout << "R  ";
@@ -525,7 +525,7 @@ int show_status( caen_manager *cm)
 
   cout << endl << "ChannelDCOffset:"<< endl;
   cout << "  ";
-  for ( i = 0; i < 32; i++)
+  for ( i = 0; i < cm->GetNrChannels(); i++)
     {
       cout << "0x" << hex << cm->GetChannelDCOffset(i) << dec << "  ";
       if ( (i+1)%8==0) cout << endl << "  ";

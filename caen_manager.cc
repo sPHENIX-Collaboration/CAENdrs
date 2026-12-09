@@ -23,6 +23,7 @@ caen_manager::caen_manager( const int linknumber, const int node, const int what
   _node = node;
 
   handle = 0;
+  _nr_channels = 32;
 
   if (what == 1)  // USB
     {
@@ -50,6 +51,26 @@ caen_manager::caen_manager( const int linknumber, const int node, const int what
       return;
     }
 
+  // as in CAEN's wavedump: the VME V1742 has 4 groups of 8 channels, the
+  // desktop and NIM units (DT5742, N6742) have 2. Setting a channel the
+  // unit doesn't have fails.
+  CAEN_DGTZ_BoardInfo_t BoardInfo;
+  if ( CAEN_DGTZ_GetInfo(handle, &BoardInfo) == CAEN_DGTZ_Success )
+    {
+      if ( BoardInfo.FormFactor == CAEN_DGTZ_VME64_FORM_FACTOR
+	   || BoardInfo.FormFactor == CAEN_DGTZ_VME64X_FORM_FACTOR )
+	{
+	  _nr_channels = 32;
+	}
+      else
+	{
+	  _nr_channels = 16;
+	}
+    }
+  else
+    {
+      cout << " Error in CAEN_DGTZ_GetInfo, assuming " << _nr_channels << " channels" << endl;
+    }
 }
 
 
@@ -58,7 +79,7 @@ int caen_manager::SetChannelDCOffset ( const unsigned int value)
   int ret = 0;
   unsigned int i;
 
-  for ( i = 0; i < 32; i++)
+  for ( i = 0; i < (unsigned int) _nr_channels; i++)
     {
       ret |=  SetChannelDCOffset(i, value);
     }
@@ -74,7 +95,7 @@ int caen_manager::SetChannelDCOffset ( const unsigned int index, const unsigned 
 int caen_manager::GetChannelDCOffset (const unsigned int channel) const
 {
   unsigned int value;
-  if ( channel > 31) return -1;
+  if ( channel >= (unsigned int) _nr_channels) return -1;
   int status =   CAEN_DGTZ_GetChannelDCOffset(handle,channel, &value);
   return value;
 }
@@ -171,7 +192,7 @@ int caen_manager::GetExtTriggerInputMode () const
 int caen_manager::SetTriggerPolarity ( const int pol)
 {
   int i;
-  for ( i - 0; i < 32; i++)
+  for ( i = 0; i < _nr_channels; i++)
     {
       SetTriggerPolarity (i,pol);
     }
@@ -181,7 +202,7 @@ int caen_manager::SetTriggerPolarity ( const int pol)
 int caen_manager::SetTriggerPolarity ( const unsigned int channel, const int i)
 {
 
-  if ( channel > 31) return -1;
+  if ( channel >= (unsigned int) _nr_channels) return -1;
 
   CAEN_DGTZ_TriggerPolarity_t pol;
 
@@ -195,7 +216,7 @@ int caen_manager::SetTriggerPolarity ( const unsigned int channel, const int i)
 int caen_manager::GetTriggerPolarity (const unsigned int channel) const 
 {
 
-  if ( channel > 31) return -1;
+  if ( channel >= (unsigned int) _nr_channels) return -1;
 
   CAEN_DGTZ_TriggerPolarity_t pol;
   int status =   CAEN_DGTZ_GetTriggerPolarity(handle, channel, &pol);

@@ -73,6 +73,10 @@ public:
   
   int GetStatus() const { return _broken;};
 
+  // the number of channels the unit has (32 for the VME V1742, 16 for the
+  // desktop DT5742 and the NIM N6742), not counting the trigger channels
+  int GetNrChannels() const { return _nr_channels;};
+
   
   int PrintCalibrationData(const int frequency, const int chip, std::ostream &os = std::cout);
   
@@ -84,6 +88,7 @@ public:
 
   int _broken;
   int handle;
+  int _nr_channels;
 
   int _linknumber;
   int _node;
